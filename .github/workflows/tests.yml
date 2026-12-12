@@ -8,6 +8,12 @@ on:
   schedule:
     - cron: '25 08 * * *'
   workflow_dispatch:
+    inputs:
+      debug_enabled:
+        type: boolean
+        description: Enable remote debugging session
+        required: false
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -47,15 +53,32 @@ jobs:
           ! grep -R "/api/ddev/v1" README.md tests providers commands
 
   add-on-tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
         ddev_version: [stable, HEAD]
     steps:
       - uses: ddev/github-action-add-on-test@v2
         with:
           ddev_version: ${{ matrix.ddev_version }}
           token: ${{ secrets.GITHUB_TOKEN }}
+          debug_enabled: ${{ github.event.inputs.debug_enabled }}
           addon_repository: ${{ github.repository }}
           addon_ref: ${{ github.ref }}
+
+  # GitHub disables scheduled workflows after 60 days without repository
+  # activity, which silently stopped the nightly DDEV compatibility runs
+  # (issue #7). Re-enabling the workflow from its own scheduled run resets
+  # that timer without needing commits.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Keep scheduled workflow enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/tests.yml/enable"
