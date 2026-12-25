@@ -44,9 +44,13 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "${out}" ]; then
+  if [ -n "${FAKE_CURL_ERROR:-}" ]; then
+    printf '%s' "${FAKE_CURL_ERROR}" > "${out}"
+    exit 22
+  fi
   cp "${FAKE_CURL_ARCHIVE}" "${out}"
 else
-  printf '{"environment":{"url":"https://example.com"}}\n'
+  printf '{"environment":{"url":"https://example.com","type":"%s"}}\n' "${FAKE_ENVIRONMENT_TYPE-development}"
 fi
 SH
   chmod +x "${TESTDIR}/bin/curl"
@@ -140,7 +144,7 @@ PY
 }
 
 @test "doctor reports token presence without printing token value" {
-  run env LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=main LIFNA_ENVIRONMENT_TYPE=production LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_super_secret \
+  run env LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=main LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_super_secret \
     "${TEST_BASH}" "${DIR}/lifna/client.sh" doctor
 
   [ "$status" -eq 0 ]
@@ -149,21 +153,113 @@ PY
 }
 
 @test "client refuses untrusted base URL before making a request" {
-  run env LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=main LIFNA_ENVIRONMENT_TYPE=production LIFNA_BASE_URL=https://evil.example LIFNA_TOKEN=lft_test_secret \
+  run env LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=main LIFNA_BASE_URL=https://evil.example LIFNA_TOKEN=lft_test_secret \
     "${TEST_BASH}" "${DIR}/lifna/client.sh" status
 
   [ "$status" -eq 64 ]
   [[ "$output" == *"Refusing untrusted Lifna URL"* ]]
 }
 
-@test "protected database push requires typed confirmation before network call" {
+run_client() {
+  run env PATH="${TESTDIR}/bin:${PATH}" FAKE_CURL_LOG="${TESTDIR}/curl.log" LIFNA_SITE=dream-site LIFNA_BASE_URL=https://app.lifna.io \
+    LIFNA_TOKEN=lft_test_secret "$@"
+}
+
+@test "production push is refused without confirmation, whatever the environment is called" {
+  create_fake_curl
+  mkdir -p .ddev/.downloads web/sites/default/files
+  printf 'fake-db' > .ddev/.downloads/db.sql.gz
+
+  for action in push-db push-files; do
+    run_client FAKE_ENVIRONMENT_TYPE=production LIFNA_ENVIRONMENT=www "${TEST_BASH}" "${DIR}/lifna/client.sh" "${action}"
+
+    [ "$status" -eq 67 ]
+    [[ "$output" == *"dream-site/www is a production environment"* ]]
+    [[ "$output" == *"ddev push lifna --environment=LIFNA_CONFIRM_PUSH=dream-site/www"* ]]
+  done
+  [ "$(grep -c '/push/' "${TESTDIR}/curl.log" || true)" -eq 0 ]
+}
+
+@test "production push needs the confirmation to name the same environment" {
+  create_fake_curl
   mkdir -p .ddev/.downloads
   printf 'fake-db' > .ddev/.downloads/db.sql.gz
 
-  run "${TEST_BASH}" -c "printf 'nope\n' | LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=main LIFNA_ENVIRONMENT_TYPE=production LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret '${TEST_BASH}' '${DIR}/lifna/client.sh' push-db"
-
+  run_client FAKE_ENVIRONMENT_TYPE=production LIFNA_ENVIRONMENT=main LIFNA_CONFIRM_PUSH=dream-site/develop \
+    "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
   [ "$status" -eq 67 ]
-  [[ "$output" == *"Push cancelled"* ]]
+
+  run_client FAKE_ENVIRONMENT_TYPE=production LIFNA_ENVIRONMENT=main LIFNA_CONFIRM_PUSH=dream-site/main \
+    "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '/push/database/complete' "${TESTDIR}/curl.log")" -eq 1 ]
+}
+
+@test "push stops when Lifna does not say what type the environment is" {
+  create_fake_curl
+  mkdir -p .ddev/.downloads
+  printf 'fake-db' > .ddev/.downloads/db.sql.gz
+
+  run_client FAKE_ENVIRONMENT_TYPE= LIFNA_ENVIRONMENT=develop "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"nothing was changed"* ]]
+  [ "$(grep -c '/push/' "${TESTDIR}/curl.log" || true)" -eq 0 ]
+}
+
+@test "pausing production needs its name" {
+  create_fake_curl
+
+  run_client FAKE_ENVIRONMENT_TYPE=production LIFNA_ENVIRONMENT=main "${TEST_BASH}" "${DIR}/lifna/client.sh" pause
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"ddev lifna pause dream-site/main"* ]]
+  [ "$(grep -c '/pause' "${TESTDIR}/curl.log" || true)" -eq 0 ]
+
+  run_client FAKE_ENVIRONMENT_TYPE=production LIFNA_ENVIRONMENT=main "${TEST_BASH}" "${DIR}/lifna/client.sh" pause dream-site/main
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '/pause' "${TESTDIR}/curl.log")" -eq 1 ]
+}
+
+@test "a failed pull shows Lifna's reason and leaves no file behind" {
+  create_fake_curl
+
+  run_client FAKE_CURL_ERROR='{"message":"An export for this site is already in progress."}' LIFNA_ENVIRONMENT=develop \
+    "${TEST_BASH}" "${DIR}/lifna/client.sh" pull-db
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"An export for this site is already in progress."* ]]
+  [ -z "$(find .ddev/.downloads -type f)" ]
+}
+
+@test "a truncated download is refused" {
+  create_fake_curl
+  create_tar "${TESTDIR}/safe.tar.gz" "files/example.txt"
+  head -c 60 "${TESTDIR}/safe.tar.gz" > "${TESTDIR}/cut.tar.gz"
+
+  run_client FAKE_CURL_ARCHIVE="${TESTDIR}/cut.tar.gz" LIFNA_ENVIRONMENT=develop "${TEST_BASH}" "${DIR}/lifna/client.sh" pull-db
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not complete"* ]]
+  [ -z "$(find .ddev/.downloads -type f)" ]
+}
+
+@test "files push uses the project's own docroot" {
+  create_fake_curl
+  mkdir -p docroot/sites/default/files
+  printf 'x' > docroot/sites/default/files/example.txt
+
+  run_client DDEV_DOCROOT=docroot LIFNA_ENVIRONMENT=develop "${TEST_BASH}" "${DIR}/lifna/client.sh" push-files
+
+  [ "$status" -eq 0 ]
+  [ "$(tar -tzf .ddev/.downloads/files-push.tar.gz | tail -1)" = "files/example.txt" ]
+}
+
+@test "connect remembers dev mode for later commands" {
+  run env DDEV_APPROOT="${TESTDIR}" DDEV_SITENAME="unit" LIFNA_TOKEN="lft_test_secret" \
+    "${DIR}/commands/host/lifna" connect --site=dream-site --base-url=http://127.0.0.1:8080 --dev
+
+  [ "$status" -eq 0 ]
+  grep -q '^LIFNA_DEV_MODE=1$' "${TESTDIR}/.ddev/lifna/.env"
 }
 
 @test "database push uploads dumps in chunks" {
@@ -172,7 +268,7 @@ PY
   printf 'abcdefghijklmnop' > .ddev/.downloads/db.sql.gz
 
   run env PATH="${TESTDIR}/bin:${PATH}" FAKE_CURL_LOG="${TESTDIR}/curl.log" LIFNA_DATABASE_CHUNK_SIZE=4 \
-    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_ENVIRONMENT_TYPE=development LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
+    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
     "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
 
   [ "$status" -eq 0 ]
@@ -189,7 +285,7 @@ PY
   printf 'abcdefghijklmnop' > web/sites/default/files/example.txt
 
   run env PATH="${TESTDIR}/bin:${PATH}" FAKE_CURL_LOG="${TESTDIR}/curl.log" LIFNA_FILES_CHUNK_SIZE=64 \
-    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_ENVIRONMENT_TYPE=development LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
+    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
     "${TEST_BASH}" "${DIR}/lifna/client.sh" push-files
 
   [ "$status" -eq 0 ]
@@ -205,7 +301,7 @@ PY
   create_tar "${TESTDIR}/malicious.tar.gz" "../evil.txt"
 
   run env PATH="${TESTDIR}/bin:${PATH}" FAKE_CURL_ARCHIVE="${TESTDIR}/malicious.tar.gz" \
-    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_ENVIRONMENT_TYPE=development LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
+    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
     "${TEST_BASH}" "${DIR}/lifna/client.sh" pull-files
 
   [ "$status" -ne 0 ]
@@ -218,11 +314,12 @@ PY
   create_tar "${TESTDIR}/safe.tar.gz" "files/example.txt"
 
   run env PATH="${TESTDIR}/bin:${PATH}" FAKE_CURL_ARCHIVE="${TESTDIR}/safe.tar.gz" \
-    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_ENVIRONMENT_TYPE=development LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
+    LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop LIFNA_BASE_URL=https://app.lifna.io LIFNA_TOKEN=lft_test_secret \
     "${TEST_BASH}" "${DIR}/lifna/client.sh" pull-files
 
   [ "$status" -eq 0 ]
-  [ -f .ddev/.downloads/files/files/example.txt ]
+  [ -f .ddev/.downloads/files/example.txt ]
+  [ ! -e .ddev/.downloads/files/files ]
 }
 
 @test "install from directory creates Lifna provider and command" {

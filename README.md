@@ -45,13 +45,13 @@ Check the installed version with `ddev add-on list --installed`.
 
 ## Connect A Project
 
-In Lifna, open the site, choose **Download for DDEV / local development**, then use the **DDEV access token** card. The direct URL is:
+In Lifna, open the site's **Settings**, choose **Export**, then open the **DDEV access token** card. The direct URL is:
 
 ```text
 https://app.lifna.io/sites/<site-slug>/export
 ```
 
-Choose **Account-wide token** to reuse one token across every Lifna site you can access, or choose a specific environment for a narrower token. Select the allowed actions, click **Create DDEV token**, and copy the one-time token.
+Choose the environment, select the allowed actions, click **Create DDEV token**, and copy the one-time token.
 
 Then run:
 
@@ -85,7 +85,16 @@ ddev lifna open
 
 `ddev pull lifna` downloads the Lifna database and public files into the DDEV project.
 
-`ddev push lifna` uploads the local database and public files back to the scoped Lifna environment. Pushes to protected environments such as `main`, `live`, `prod`, or `production` require a typed confirmation.
+`ddev push lifna` uploads the local database and public files back to the scoped Lifna environment. It replaces what is there.
+
+Lifna tells the add-on which environments are production, whatever they are called. For those, a push or a pause does nothing until you name the environment:
+
+```bash
+ddev push lifna --environment=LIFNA_CONFIRM_PUSH=my-site/main
+ddev lifna pause my-site/main
+```
+
+Pulled databases are not anonymised. A copy of production contains real user accounts and form submissions, so handle it as personal data.
 
 ## What Has Been Tested
 
@@ -96,18 +105,21 @@ Automated tests cover:
 - Scoped token storage without command-line token input.
 - Production base URL protection and explicit local development mode.
 - Token-safe diagnostics.
-- Protected environment push confirmation.
+- Production push and pause confirmation.
+- Pulled files landing in the project's files directory.
+- Failed and truncated downloads.
 - Files archive traversal protection before extraction.
 
 ## Limitations
 
 - Database and public files are synced; code stays Git-first.
+- Pushing is not available yet for environments hosted on Lifna Pods. Pulling is.
 - Lifna API endpoints and token generation must be available in the Lifna app before pull, push, and lifecycle commands can complete.
 - Local development URLs require explicit `--dev` or `LIFNA_DEV_MODE=1`.
 
 ## Security Model
 
-The add-on uses a Lifna local access token created in the Lifna UI. Tokens can be account-wide or scoped to one site/environment, and always carry limited actions plus an expiry date. Lifna still checks your account permissions for the requested site on every API call.
+The add-on uses a Lifna local access token created in the Lifna UI. Each token is scoped to one site and environment, and always carries limited actions plus an expiry date. Lifna still checks your account permissions for the requested site on every API call.
 
 Tokens are read from the secure prompt during `ddev lifna connect` or from `LIFNA_TOKEN`. Do not pass tokens as command-line arguments and do not commit `.ddev/lifna/.env`.
 
