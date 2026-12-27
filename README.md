@@ -41,6 +41,8 @@ ddev add-on get Lifnaio/ddev-lifna
 ddev restart
 ```
 
+If the project came from an older Lifna local dev kit, DDEV reports that it won't overwrite some files. Delete `.ddev/providers/lifna.yaml`, `.ddev/commands/host/lifna` and `.ddev/lifna/client.sh`, install the add-on again and reconnect the project.
+
 Check the installed version with `ddev add-on list --installed`.
 
 ## Connect A Project
@@ -48,7 +50,7 @@ Check the installed version with `ddev add-on list --installed`.
 In Lifna, open the site's **Settings**, choose **Export**, then open the **DDEV access token** card. The direct URL is:
 
 ```text
-https://app.lifna.io/sites/<site-slug>/export
+https://cloud.lifna.io/sites/<site-slug>/export
 ```
 
 Choose the environment, select the allowed actions, click **Create DDEV token**, and copy the one-time token.
@@ -85,16 +87,25 @@ ddev lifna open
 
 `ddev pull lifna` downloads the Lifna database and public files into the DDEV project.
 
-`ddev push lifna` uploads the local database and public files back to the scoped Lifna environment. It replaces what is there.
+`ddev push lifna` sends the local database and public files to the connected Lifna environment. It replaces what is there. Lifna:
 
-Lifna tells the add-on which environments are production, whatever they are called. For those, a push or a pause does nothing until you name the environment:
+1. takes a backup of the environment,
+2. checks the upload before it changes anything,
+3. imports it and checks that Drupal starts,
+4. puts the backup back if any of that fails.
+
+If the connection drops, run the command again. An upload of unchanged data carries on where it stopped.
+
+Lifna tells the add-on which environments are production, whatever they are called. Production refuses uploads until the site's owner allows them for an hour on the site's **Export** page. A push or a pause then does nothing until you name the environment:
 
 ```bash
 ddev push lifna --environment=LIFNA_CONFIRM_PUSH=my-site/main
 ddev lifna pause my-site/main
 ```
 
-Pulled databases are not anonymised. A copy of production contains real user accounts and form submissions, so handle it as personal data.
+A database pulled from production has personal data removed before it leaves Lifna: email addresses, passwords, sessions, logs and form submissions. Sign in to your local copy with `ddev drush uli`. Uploaded public files are copied as they are.
+
+Environments that don't run on a Lifna Pod, such as those on a self-hosted Lifna, use an older way of copying. There, a push takes no backup and a pulled database is **not** anonymised, so handle it as personal data.
 
 ## What Has Been Tested
 
@@ -107,13 +118,13 @@ Automated tests cover:
 - Token-safe diagnostics.
 - Production push and pause confirmation.
 - Pulled files landing in the project's files directory.
-- Failed and truncated downloads.
+- Failed, truncated and damaged downloads.
+- Uploads in parts, interrupted uploads, failed imports, and links that never see the Lifna token.
 - Files archive traversal protection before extraction.
 
 ## Limitations
 
 - Database and public files are synced; code stays Git-first.
-- Pushing is not available yet for environments hosted on Lifna Pods. Pulling is.
 - Lifna API endpoints and token generation must be available in the Lifna app before pull, push, and lifecycle commands can complete.
 - Local development URLs require explicit `--dev` or `LIFNA_DEV_MODE=1`.
 
@@ -123,7 +134,7 @@ The add-on uses a Lifna local access token created in the Lifna UI. Each token i
 
 Tokens are read from the secure prompt during `ddev lifna connect` or from `LIFNA_TOKEN`. Do not pass tokens as command-line arguments and do not commit `.ddev/lifna/.env`.
 
-Production connections default to `https://app.lifna.io` unless explicit dev mode is enabled.
+Production connections default to `https://cloud.lifna.io` unless explicit dev mode is enabled.
 
 ## Testing
 

@@ -13,10 +13,14 @@ setup() {
 
 teardown() {
   set +e
+  if [ -n "${FAKE_LIFNA_PID:-}" ]; then
+    kill "${FAKE_LIFNA_PID}"
+  fi
   if command -v ddev >/dev/null 2>&1; then
     ddev stop --unlist "${PROJNAME}" >/dev/null 2>&1
     ddev delete -Oy "${PROJNAME}" >/dev/null 2>&1
   fi
+  cd "${DIR}"
   rm -rf "${TESTDIR}"
 }
 
@@ -92,7 +96,7 @@ PY
   [ "$status" -eq 0 ]
   [ -f "${TESTDIR}/.lifna/environment.json" ]
   [ -f "${TESTDIR}/.ddev/lifna/.env" ]
-  grep -q '"base_url": "https://app.lifna.io"' "${TESTDIR}/.lifna/environment.json"
+  grep -q '"base_url": "https://cloud.lifna.io"' "${TESTDIR}/.lifna/environment.json"
   grep -q '"slug": "dream-site"' "${TESTDIR}/.lifna/environment.json"
   grep -q "LIFNA_TOKEN='lft_test_secret'" "${TESTDIR}/.ddev/lifna/.env"
 }
@@ -129,6 +133,18 @@ PY
 
   [ "$status" -ne 0 ]
   [[ "$output" == *"Refusing untrusted Lifna URL"* ]]
+}
+
+@test "connect accepts the addresses Lifna has used" {
+  for address in https://cloud.lifna.io https://app.lifna.io; do
+    run env DDEV_APPROOT="${TESTDIR}" DDEV_SITENAME="unit" LIFNA_TOKEN="lft_test_secret" \
+      "${DIR}/commands/host/lifna" connect --site=dream-site --base-url="${address}"
+    [ "$status" -eq 0 ]
+    rm .ddev/lifna/.env
+    run env LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=main LIFNA_BASE_URL="${address}" "${TEST_BASH}" "${DIR}/lifna/client.sh" status
+    [[ "$output" != *"untrusted"* ]]
+    [[ "$output" == *"Missing LIFNA_TOKEN"* ]]
+  done
 }
 
 @test "connect allows localhost only when dev mode is explicit" {
@@ -320,6 +336,118 @@ run_client() {
   [ "$status" -eq 0 ]
   [ -f .ddev/.downloads/files/example.txt ]
   [ ! -e .ddev/.downloads/files/files ]
+}
+
+start_fake_lifna() {
+  env "$@" python3 "${DIR}/tests/fake_lifna.py" "${TESTDIR}" >/dev/null 2>&1 3>&- &
+  FAKE_LIFNA_PID=$!
+  for _ in $(seq 50); do
+    [ -f "${TESTDIR}/address" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+run_transfer() {
+  run env LIFNA_DEV_MODE=1 LIFNA_POLL_SECONDS=0 LIFNA_RETRY_SECONDS=1 LIFNA_SITE=dream-site LIFNA_ENVIRONMENT=develop \
+    LIFNA_BASE_URL="$(cat "${TESTDIR}/address")" LIFNA_TOKEN=lft_test_secret "$@"
+}
+
+create_dump() {
+  mkdir -p .ddev/.downloads
+  printf 'INSERT INTO node VALUES (1);\n-- Dump completed on %s\n' "$1" | gzip > .ddev/.downloads/db.sql.gz
+}
+
+@test "a transfer sends the database in parts, without the token, and waits for the import" {
+  create_dump 2026-01-01
+  start_fake_lifna
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Uploading db: 100%"* ]]
+  [[ "$output" == *"It is complete."* ]]
+  [ "$(gzip -dc received)" = "$(printf 'INSERT INTO node VALUES (1);\n-- Dump completed')" ]
+  [ "$(grep -c 'PUT /storage/' requests.log)" -gt 1 ]
+  [ "$(grep '/storage/' requests.log | grep -c 'auth=yes' || true)" -eq 0 ]
+  [ "$(ls .ddev/.downloads)" = "db.sql.gz" ]
+  [ -z "$(ls .ddev/lifna)" ]
+}
+
+@test "an interrupted transfer carries on with the missing parts, even after a new dump of the same data" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_DROP_PART=3
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"was changed. Run the command again"* ]]
+  [ ! -f received ]
+
+  touch storage-up
+  rm -rf .ddev/.downloads
+  create_dump 2026-02-02
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Carrying on with the upload that was interrupted."* ]]
+  [ "$(grep -c 'PUT /storage/t1/1?' requests.log)" -eq 1 ]
+  [ "$(grep -c 'POST .*/transfers ' requests.log)" -eq 1 ]
+}
+
+@test "a transfer that fails on Lifna fails the command and says why" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_RESULT=failed
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Lifna: It is failed."* ]]
+}
+
+@test "production that does not accept uploads is refused before anything is sent" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_ACCEPTS=0
+
+  run_transfer LIFNA_CONFIRM_PUSH=dream-site/develop "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"The site's owner can allow them for an hour"* ]]
+  [ "$(grep -c 'POST' requests.log || true)" -eq 0 ]
+}
+
+@test "production that accepts uploads still has to be named" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"after Lifna has taken a backup"* ]]
+
+  run_transfer LIFNA_CONFIRM_PUSH=dream-site/develop "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 0 ]
+  grep -q '"confirm": "dream-site/develop"' asked.json
+}
+
+@test "a transfer pulls files and has the copy deleted" {
+  create_tar "${TESTDIR}/safe.tar.gz" "files/example.txt"
+  start_fake_lifna FAKE_ARCHIVE="${TESTDIR}/safe.tar.gz"
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" pull-files
+
+  [ "$status" -eq 0 ]
+  [ -f .ddev/.downloads/files/example.txt ]
+  grep -q '^DELETE .*/transfers/t1 auth=yes' requests.log
+  grep -q '^GET /storage/copy auth=no' requests.log
+}
+
+@test "a pulled database that was damaged on the way is refused" {
+  printf 'dump' | gzip > "${TESTDIR}/db.gz"
+  start_fake_lifna FAKE_ARCHIVE="${TESTDIR}/db.gz" FAKE_DAMAGED=1
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" pull-db
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not complete"* ]]
+  [ -z "$(find .ddev/.downloads -type f)" ]
 }
 
 @test "install from directory creates Lifna provider and command" {
