@@ -94,12 +94,17 @@ JSON
 
 write_token() {
   local token="$1"
+  local dev_mode="$2"
 
   mkdir -p "$(dirname "${env_file}")"
   chmod 700 "$(dirname "${env_file}")" 2>/dev/null || true
   {
     echo "# Lifna local access token. Do not commit."
     printf "LIFNA_TOKEN='%s'\n" "$(printf '%s' "${token}" | sed "s/'/'\\\\''/g")"
+    # Later commands run inside the web container, which doesn't see this shell's environment.
+    if [ "${dev_mode}" = "1" ]; then
+      echo "LIFNA_DEV_MODE=1"
+    fi
   } > "${env_file}"
   chmod 600 "${env_file}" 2>/dev/null || true
 }
@@ -109,7 +114,7 @@ connect() {
   local environment="main"
   local base_url="https://app.lifna.io"
   local token=""
-  local dev_mode="0"
+  local dev_mode="${LIFNA_DEV_MODE:-0}"
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -158,7 +163,7 @@ connect() {
   fi
 
   if [ -n "${token}" ]; then
-    write_token "${token}"
+    write_token "${token}" "${dev_mode}"
   fi
 
   echo "Connected ${DDEV_SITENAME:-this DDEV project} to Lifna ${site}/${environment}."

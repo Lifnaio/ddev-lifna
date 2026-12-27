@@ -39,7 +39,6 @@ lifna_site="${LIFNA_SITE:-$(json_value site.slug)}"
 lifna_environment="${LIFNA_ENVIRONMENT:-$(json_value environment.slug)}"
 lifna_base_url="${LIFNA_BASE_URL:-$(json_value lifna.base_url)}"
 lifna_token="${LIFNA_TOKEN:-}"
-lifna_environment_type="${LIFNA_ENVIRONMENT_TYPE:-$(json_value environment.type)}"
 api_path="/api/ddev/v1/sites/${lifna_site}/environments/${lifna_environment}"
 
 require_context() {
@@ -213,39 +212,69 @@ push_file_chunks() {
   rm -rf "${chunk_dir}"
 }
 
-is_protected_environment() {
-  local slug
-  local type
-  slug="$(printf '%s' "${lifna_environment}" | tr '[:upper:]' '[:lower:]')"
-  type="$(printf '%s' "${lifna_environment_type}" | tr '[:upper:]' '[:lower:]')"
-
-  case "${slug}" in
-    main|live|prod|production) return 0 ;;
-  esac
-
-  case "${type}" in
-    production|live|prod) return 0 ;;
-  esac
-
-  return 1
+environment_type() {
+  local status
+  if ! status="$(curl_lifna "${lifna_base_url}${api_path}")"; then
+    printf '%s\n' "${status}" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016
+  printf '%s' "${status}" | php -r '
+    $type = json_decode(stream_get_contents(STDIN), true)["environment"]["type"] ?? "";
+    if ($type === "") { exit(1); }
+    echo $type;
+  '
 }
 
-confirm_protected_push() {
-  if ! is_protected_environment; then
+# Lifna says whether an environment is production. Its slug can't: production is not always called main.
+# DDEV gives provider commands no terminal, so the confirmation is a value people pass, not a prompt.
+confirm_production() {
+  local confirmation="$1"
+  local question="$2"
+  local how="$3"
+  local type
+
+  if ! type="$(environment_type)"; then
+    echo "Could not check whether ${lifna_site}/${lifna_environment} is production, so nothing was changed." >&2
+    exit 1
+  fi
+
+  if [ "${type}" != "production" ] || [ "${confirmation}" = "${lifna_site}/${lifna_environment}" ]; then
     return 0
   fi
 
-  local phrase="push ${lifna_site}/${lifna_environment}"
-  local reply=""
+  {
+    echo "${lifna_site}/${lifna_environment} is a production environment. ${question}"
+    echo "To go ahead, run:"
+    echo "  ${how}"
+  } >&2
+  exit 67
+}
 
-  echo "This will upload your local database/files to protected Lifna environment ${lifna_site}/${lifna_environment}."
-  echo "Type '${phrase}' to continue:"
-  IFS= read -r reply
+confirm_production_push() {
+  confirm_production "${LIFNA_CONFIRM_PUSH:-}" \
+    "A push replaces its live database and public files, and Lifna does not take a backup first." \
+    "ddev push lifna --environment=LIFNA_CONFIRM_PUSH=${lifna_site}/${lifna_environment}"
+}
 
-  if [ "${reply}" != "${phrase}" ]; then
-    echo "Push cancelled." >&2
-    exit 67
+# With -o, curl writes an error response to the output file, which hides Lifna's reason.
+download() {
+  local path="$1"
+  local target="$2"
+
+  rm -f "${target}"
+  if curl_lifna -L "${lifna_base_url}${api_path}/${path}" -o "${target}.part" && gzip -t "${target}.part"; then
+    mv "${target}.part" "${target}"
+    return 0
   fi
+
+  # shellcheck disable=SC2016
+  php -r '
+    $body = is_file($argv[1]) ? json_decode((string) file_get_contents($argv[1], false, null, 0, 65536), true) : null;
+    fwrite(STDERR, "Lifna: " . ($body["message"] ?? "the download did not complete. Run the command again.") . "\n");
+  ' "${target}.part"
+  rm -f "${target}.part"
+  return 1
 }
 
 validate_tar_paths() {
@@ -278,7 +307,7 @@ case "${1:-status}" in
     fi
     ;;
   auth)
-    curl_lifna "${lifna_base_url}${api_path}" >/dev/null
+    curl_lifna_quiet "${lifna_base_url}${api_path}"
     echo "Authenticated to Lifna as ${lifna_site}/${lifna_environment}."
     ;;
   login)
@@ -293,6 +322,8 @@ case "${1:-status}" in
     post_lifna spinup
     ;;
   pause)
+    confirm_production "${2:-}" "Pausing it takes the live site offline." \
+      "ddev lifna pause ${lifna_site}/${lifna_environment}"
     post_lifna pause
     ;;
   open)
@@ -306,16 +337,24 @@ case "${1:-status}" in
     ;;
   pull-db)
     mkdir -p "${downloads}"
-    curl_lifna -L "${lifna_base_url}${api_path}/pull/database" -o "${downloads}/db.sql.gz"
+    download pull/database "${downloads}/db.sql.gz"
     echo "Downloaded Lifna database to ${downloads}/db.sql.gz"
     ;;
   pull-files)
     mkdir -p "${downloads}"
-    rm -rf "${downloads}/files"
-    mkdir -p "${downloads}/files"
-    curl_lifna -L "${lifna_base_url}${api_path}/pull/files" -o "${downloads}/files.tar.gz"
+    download pull/files "${downloads}/files.tar.gz"
     validate_tar_paths "${downloads}/files.tar.gz"
-    tar -xzf "${downloads}/files.tar.gz" -C "${downloads}/files"
+    rm -rf "${downloads}/files" "${downloads}/files-extracted"
+    mkdir -p "${downloads}/files-extracted"
+    tar -xzf "${downloads}/files.tar.gz" -C "${downloads}/files-extracted"
+    # Lifna archives the files directory itself. DDEV copies what is inside .downloads/files into the
+    # project's files directory, so the archive's own top level has to go or files end up in files/files.
+    if [ -d "${downloads}/files-extracted/files" ]; then
+      mv "${downloads}/files-extracted/files" "${downloads}/files"
+    else
+      mkdir -p "${downloads}/files"
+    fi
+    rm -rf "${downloads}/files-extracted" "${downloads}/files.tar.gz"
     echo "Downloaded Lifna files to ${downloads}/files"
     ;;
   push-db)
@@ -323,23 +362,19 @@ case "${1:-status}" in
       echo "DDEV did not provide ${downloads}/db.sql.gz for push." >&2
       exit 66
     fi
-    confirm_protected_push
+    confirm_production_push
     push_database_chunks "${downloads}/db.sql.gz"
     ;;
   push-files)
     mkdir -p "${downloads}"
-    if [ -d "web/sites/default/files" ]; then
-      tar -czf "${downloads}/files-push.tar.gz" -C web/sites/default files
-    elif [ -n "${DDEV_FILES_DIRS:-}" ]; then
-      # DDEV_FILES_DIRS is intentionally word-split because DDEV may provide multiple directories.
-      # shellcheck disable=SC2086
-      tar -czf "${downloads}/files-push.tar.gz" ${DDEV_FILES_DIRS}
-    else
-      echo "No Drupal files directory found to push." >&2
+    confirm_production_push
+    files_parent="${DDEV_DOCROOT:-web}/sites/default"
+    if [ ! -d "${files_parent}/files" ]; then
+      echo "No Drupal files directory found at ${files_parent}/files." >&2
       exit 66
     fi
+    tar -czf "${downloads}/files-push.tar.gz" -C "${files_parent}" files
     validate_tar_paths "${downloads}/files-push.tar.gz"
-    confirm_protected_push
     push_file_chunks "${downloads}/files-push.tar.gz"
     ;;
   *)
