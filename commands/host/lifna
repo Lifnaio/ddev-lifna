@@ -35,8 +35,6 @@ USAGE
 validate_base_url() {
   local base_url="$1"
   local dev_mode="${2:-0}"
-  local trusted_url="https://app.lifna.io"
-  local legacy_trusted_url="https://app.lifna.com"
 
   if [ "${dev_mode}" = "1" ] || [ "${LIFNA_DEV_MODE:-0}" = "1" ]; then
     case "${base_url}" in
@@ -50,11 +48,12 @@ validate_base_url() {
     esac
   fi
 
-  if [ "${base_url}" != "${trusted_url}" ] && [ "${base_url}" != "${legacy_trusted_url}" ]; then
-    echo "Refusing untrusted Lifna URL: ${base_url}" >&2
-    echo "Use ${trusted_url}, or set LIFNA_DEV_MODE=1 / pass --dev for local Lifna development." >&2
-    return 1
-  fi
+  case "${base_url}" in
+    https://cloud.lifna.io|https://app.lifna.io|https://app.lifna.com) return 0 ;;
+  esac
+  echo "Refusing untrusted Lifna URL: ${base_url}" >&2
+  echo "Use https://cloud.lifna.io, or set LIFNA_DEV_MODE=1 / pass --dev for local Lifna development." >&2
+  return 1
 }
 
 json_escape() {
@@ -112,7 +111,7 @@ write_token() {
 connect() {
   local site=""
   local environment="main"
-  local base_url="https://app.lifna.io"
+  local base_url="https://cloud.lifna.io"
   local token=""
   local dev_mode="${LIFNA_DEV_MODE:-0}"
 
@@ -145,7 +144,7 @@ connect() {
   case "${base_url}" in
     https://*.lifna.site|http://*.lifna.site)
       echo "--base-url should be the Lifna app URL, not the Drupal site URL." >&2
-      echo "Use https://app.lifna.io unless your Lifna page shows a different app host." >&2
+      echo "Use https://cloud.lifna.io unless your Lifna page shows a different app host." >&2
       exit 64
       ;;
   esac
