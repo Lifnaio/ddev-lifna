@@ -220,6 +220,7 @@ load_environment() {
   environment_type="$(json_field environment.type <<< "${status}")"
   environment_transfers="$(json_field environment.transfers <<< "${status}")"
   environment_accepts_uploads="$(json_field environment.accepts_uploads <<< "${status}")"
+  environment_backs_up_first="$(json_field environment.backs_up_first <<< "${status}")"
   [ -n "${environment_type}" ]
 }
 
@@ -265,7 +266,8 @@ confirm_production_push() {
   local backup="and Lifna does not take a backup first."
 
   require_environment
-  if [ -n "${environment_transfers}" ]; then
+  # An older Lifna sends neither, and then nothing backs the environment up or keeps production locked.
+  if [ -n "${environment_transfers}" ] || [ -n "${environment_backs_up_first}" ]; then
     backup="after Lifna has taken a backup."
     if [ -z "${environment_accepts_uploads}" ]; then
       echo "Uploads to ${lifna_site}/${lifna_environment} are off because it is production. Nothing was changed." >&2

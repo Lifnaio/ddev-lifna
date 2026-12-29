@@ -105,7 +105,7 @@ ddev lifna pause my-site/main
 
 A database pulled from production has personal data removed before it leaves Lifna: email addresses, passwords, sessions, logs and form submissions. Sign in to your local copy with `ddev drush uli`. Uploaded public files are copied as they are. Don't push that copy back to production: it would replace the real email addresses and passwords.
 
-Environments that don't run on a Lifna Pod, such as those on a self-hosted Lifna, use an older way of copying. There, a push takes no backup and a pulled database is **not** anonymised, so handle it as personal data.
+Environments that don't run on a Lifna Pod, such as those on a self-hosted Lifna, use an older way of copying. There, a pulled database is **not** anonymised, so handle it as personal data. A push takes a backup first and puts it back if the import fails, as long as that Lifna is up to date. An older one takes no backup, and the add-on says so before you push to production.
 
 ## What Has Been Tested
 

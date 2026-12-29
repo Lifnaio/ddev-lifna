@@ -422,6 +422,34 @@ create_dump() {
   [ "$(grep -c 'POST' requests.log || true)" -eq 0 ]
 }
 
+@test "production without transfers is locked too" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_TRANSFERS=0 FAKE_ACCEPTS=0
+
+  run_transfer LIFNA_CONFIRM_PUSH=dream-site/develop "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"The site's owner can allow them for an hour"* ]]
+  [ "$(grep -c 'POST' requests.log || true)" -eq 0 ]
+}
+
+@test "production without transfers says it is backed up before a push" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_TRANSFERS=0
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"after Lifna has taken a backup"* ]]
+}
+
+@test "production on an older Lifna is not said to be backed up" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_TRANSFERS=0 FAKE_BACKS_UP=0 FAKE_ACCEPTS=0
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"Lifna does not take a backup first"* ]]
+}
+
 @test "production that accepts uploads still has to be named" {
   create_dump 2026-01-01
   start_fake_lifna FAKE_TYPE=production

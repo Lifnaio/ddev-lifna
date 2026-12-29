@@ -44,7 +44,8 @@ class Lifna(BaseHTTPRequestHandler):
         if path == "":
             return self.answer({"environment": {
                 "type": os.environ.get("FAKE_TYPE", "staging"),
-                "transfers": True,
+                "transfers": os.environ.get("FAKE_TRANSFERS", "1") == "1",
+                "backs_up_first": os.environ.get("FAKE_BACKS_UP", "1") == "1",
                 "accepts_uploads": os.environ.get("FAKE_ACCEPTS", "1") == "1",
             }})
         if self.command == "POST" and path == "/transfers":
