@@ -155,7 +155,7 @@ connect() {
 
   if [ -z "${token}" ]; then
     echo "Create a Lifna DDEV token for ${site}/${environment}, then paste it here."
-    echo "Token URL: ${base_url}/sites/${site}/export"
+    echo "Token URL: ${base_url}/sites/${site}/export?tab=ddev&environment=${environment}"
     printf "LIFNA_TOKEN: "
     IFS= read -rs token
     echo

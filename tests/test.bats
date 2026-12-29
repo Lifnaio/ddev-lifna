@@ -135,6 +135,14 @@ PY
   [[ "$output" == *"Refusing untrusted Lifna URL"* ]]
 }
 
+@test "connect links to the token form for this environment" {
+  run env -u LIFNA_TOKEN DDEV_APPROOT="${TESTDIR}" DDEV_SITENAME="unit" \
+    "${DIR}/commands/host/lifna" connect --site=dream-site --environment=develop <<< "lft_test_secret"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Token URL: https://cloud.lifna.io/sites/dream-site/export?tab=ddev&environment=develop"* ]]
+}
+
 @test "connect accepts the addresses Lifna has used" {
   for address in https://cloud.lifna.io https://app.lifna.io; do
     run env DDEV_APPROOT="${TESTDIR}" DDEV_SITENAME="unit" LIFNA_TOKEN="lft_test_secret" \
