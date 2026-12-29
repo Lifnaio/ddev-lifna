@@ -103,7 +103,7 @@ curl_lifna_quiet() {
   fi
 
   if [ -s "${response}" ]; then
-    cat "${response}" >&2
+    lifna_error "$(cat "${response}")" "the request failed."
   fi
 
   rm -f "${response}"
@@ -269,7 +269,7 @@ confirm_production_push() {
     backup="after Lifna has taken a backup."
     if [ -z "${environment_accepts_uploads}" ]; then
       echo "Uploads to ${lifna_site}/${lifna_environment} are off because it is production. Nothing was changed." >&2
-      echo "The site's owner can allow them for an hour at ${lifna_base_url}/sites/${lifna_site}/export" >&2
+      echo "The site's owner can allow them for an hour at ${lifna_base_url}/sites/${lifna_site}/export?tab=import&environment=${lifna_environment}" >&2
       exit 67
     fi
   fi
@@ -554,10 +554,27 @@ case "${1:-status}" in
   login)
     require_context
     echo "Open Lifna and create a local access token for ${lifna_site}/${lifna_environment}:"
-    echo "  ${lifna_base_url}/sites/${lifna_site}/export"
+    echo "  ${lifna_base_url}/sites/${lifna_site}/export?tab=ddev&environment=${lifna_environment}"
     ;;
   status)
-    curl_lifna "${lifna_base_url}${api_path}"
+    require_context
+    validate_base_url
+    require_token
+    if ! answer="$(curl_lifna "${lifna_base_url}${api_path}")"; then
+      lifna_error "${answer}" "could not check ${lifna_site}/${lifna_environment}."
+      exit 1
+    fi
+    printf '%s\n' "${answer}"
+    ;;
+  check)
+    # For connect, which has to tell a refusal from a Lifna it can't reach.
+    if answer="$(curl_lifna --max-time 20 "${lifna_base_url}${api_path}" 2>/dev/null)"; then
+      echo "accepted $(json_field environment.name <<< "${answer}")"
+    elif [ -n "$(json_field message <<< "${answer}")" ]; then
+      echo "refused $(json_field message <<< "${answer}")"
+    else
+      echo "unreachable"
+    fi
     ;;
   spinup)
     post_lifna spinup

@@ -47,13 +47,13 @@ Check the installed version with `ddev add-on list --installed`.
 
 ## Connect A Project
 
-In Lifna, open the site, choose **Export**, then **Work locally with DDEV**. The direct URL is:
+In Lifna, open the site, then **Data and local development**. The direct URL is:
 
 ```text
 https://cloud.lifna.io/sites/<site-slug>/export?tab=ddev
 ```
 
-Choose the environment, select the allowed actions, click **Create token**, and copy the one-time token.
+Choose the environment, create a token and copy it. It can pull. Turn on **Push** or **Start and pause** only if you need them; you can change that later without a new token.
 
 Then run:
 
@@ -63,7 +63,7 @@ ddev lifna connect \
   --environment=main
 ```
 
-Paste the token when prompted.
+Paste the token when prompted. The command then asks Lifna to check it, and says **Connected** only when Lifna accepts it. If the project isn't running yet, start it and run `ddev lifna status`.
 
 For local Lifna platform development only, set `LIFNA_DEV_MODE=1` or pass `--dev` with `--base-url` when connecting to a local HTTPS or localhost URL.
 
@@ -96,14 +96,14 @@ ddev lifna open
 
 If the connection drops, run the command again. An upload of unchanged data carries on where it stopped.
 
-Lifna tells the add-on which environments are production, whatever they are called. Production refuses uploads until the site's owner allows them for an hour on the site's **Export** page. A push or a pause then does nothing until you name the environment:
+Lifna tells the add-on which environments are production, whatever they are called. Production refuses uploads until the site's owner allows them for an hour under **Data and local development**. A push or a pause then does nothing until you name the environment:
 
 ```bash
 ddev push lifna --environment=LIFNA_CONFIRM_PUSH=my-site/main
 ddev lifna pause my-site/main
 ```
 
-A database pulled from production has personal data removed before it leaves Lifna: email addresses, passwords, sessions, logs and form submissions. Sign in to your local copy with `ddev drush uli`. Uploaded public files are copied as they are.
+A database pulled from production has personal data removed before it leaves Lifna: email addresses, passwords, sessions, logs and form submissions. Sign in to your local copy with `ddev drush uli`. Uploaded public files are copied as they are. Don't push that copy back to production: it would replace the real email addresses and passwords.
 
 Environments that don't run on a Lifna Pod, such as those on a self-hosted Lifna, use an older way of copying. There, a push takes no backup and a pulled database is **not** anonymised, so handle it as personal data.
 
@@ -115,6 +115,7 @@ Automated tests cover:
 - Generated DDEV provider and host command files.
 - Scoped token storage without command-line token input.
 - Production base URL protection and explicit local development mode.
+- Connecting only when Lifna accepts the token.
 - Token-safe diagnostics.
 - Production push and pause confirmation.
 - Pulled files landing in the project's files directory.
