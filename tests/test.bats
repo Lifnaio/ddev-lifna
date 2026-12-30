@@ -422,6 +422,34 @@ create_dump() {
   [ "$(grep -c 'POST' requests.log || true)" -eq 0 ]
 }
 
+@test "production without transfers is locked too" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_TRANSFERS=0 FAKE_ACCEPTS=0
+
+  run_transfer LIFNA_CONFIRM_PUSH=dream-site/develop "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"The site's owner can allow them for an hour"* ]]
+  [ "$(grep -c 'POST' requests.log || true)" -eq 0 ]
+}
+
+@test "production without transfers says it is backed up before a push" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_TRANSFERS=0
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"after Lifna has taken a backup"* ]]
+}
+
+@test "production on an older Lifna is not said to be backed up" {
+  create_dump 2026-01-01
+  start_fake_lifna FAKE_TYPE=production FAKE_TRANSFERS=0 FAKE_BACKS_UP=0 FAKE_ACCEPTS=0
+
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" push-db
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"Lifna does not take a backup first"* ]]
+}
+
 @test "production that accepts uploads still has to be named" {
   create_dump 2026-01-01
   start_fake_lifna FAKE_TYPE=production
@@ -456,6 +484,48 @@ create_dump() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"did not complete"* ]]
   [ -z "$(find .ddev/.downloads -type f)" ]
+}
+
+# Stands in for ddev, which runs the client inside the web container.
+create_fake_ddev() {
+  mkdir -p "${TESTDIR}/bin"
+  printf '#!/usr/bin/env bash\necho "%s"\n' "$1" > "${TESTDIR}/bin/ddev"
+  chmod +x "${TESTDIR}/bin/ddev"
+}
+
+connect_with_answer() {
+  create_fake_ddev "$1"
+  run env PATH="${TESTDIR}/bin:${PATH}" DDEV_APPROOT="${TESTDIR}" DDEV_SITENAME="unit" LIFNA_TOKEN="lft_test_secret" \
+    "${DIR}/commands/host/lifna" connect --site=dream-site --environment=main
+}
+
+@test "connect says connected only when Lifna accepts the token" {
+  connect_with_answer "accepted Production"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Lifna accepted the token"* ]]
+
+  connect_with_answer "refused This access token expired on 1 Jan 2026."
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Not connected to dream-site/main"* ]]
+  [[ "$output" == *"expired on 1 Jan 2026"* ]]
+
+  connect_with_answer "unreachable"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not checked yet"* ]]
+  [[ "$output" != *"Connected unit"* ]]
+}
+
+@test "the check tells a refusal from a Lifna it cannot reach" {
+  start_fake_lifna
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" check
+  [ "$status" -eq 0 ]
+  [[ "$output" == accepted* ]]
+
+  kill "${FAKE_LIFNA_PID}"
+  FAKE_LIFNA_PID=""
+  sleep 0.5
+  run_transfer "${TEST_BASH}" "${DIR}/lifna/client.sh" check
+  [ "$output" = "unreachable" ]
 }
 
 @test "install from directory creates Lifna provider and command" {

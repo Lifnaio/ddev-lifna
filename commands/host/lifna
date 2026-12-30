@@ -165,8 +165,32 @@ connect() {
     write_token "${token}" "${dev_mode}"
   fi
 
-  echo "Connected ${DDEV_SITENAME:-this DDEV project} to Lifna ${site}/${environment}."
-  echo "Try: ddev lifna status"
+  check_connection "${site}/${environment}" "${token}"
+}
+
+# A saved token is not a connection. Only Lifna's answer to it is.
+check_connection() {
+  local target="$1"
+  local answer=""
+
+  if [ -n "$2" ]; then
+    answer="$(ddev exec bash .ddev/lifna/client.sh check 2>/dev/null)" || answer=""
+  fi
+
+  case "${answer}" in
+    accepted*)
+      echo "Connected ${DDEV_SITENAME:-this DDEV project} to Lifna ${target}. Lifna accepted the token."
+      echo "Next: ddev pull lifna"
+      ;;
+    refused*)
+      echo "Not connected to ${target}. Lifna refused the token: ${answer#refused }" >&2
+      return 1
+      ;;
+    *)
+      echo "Saved the settings for ${target}, but the connection is not checked yet."
+      echo "Start the project with ddev start, then run: ddev lifna status"
+      ;;
+  esac
 }
 
 case "${subcommand}" in
